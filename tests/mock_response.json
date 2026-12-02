@@ -1,0 +1,19 @@
+{
+  "facilities": ["Term B Loans", "Revolving Facility"],
+  "fields": [
+    {"key": "agreement_title", "facility": "Deal", "found": true, "value": "Credit Agreement", "page": 1, "quote": "CREDIT AGREEMENT dated as of March 15, 2025", "confidence": "high", "note": ""},
+    {"key": "agreement_date", "facility": "Deal", "found": true, "value": "2025-03-15", "page": 3, "quote": "\"Closing Date\" means March 15, 2025.", "confidence": "high", "note": ""},
+    {"key": "borrowers", "facility": "Deal", "found": true, "value": "Northwind Industries, Inc.", "page": 1, "quote": "NORTHWIND INDUSTRIES, INC., as the Borrower", "confidence": "high", "note": ""},
+    {"key": "administrative_agent", "facility": "Deal", "found": true, "value": "Example Capital Bank, N.A.", "page": 1, "quote": "EXAMPLE CAPITAL BANK, N.A., as Administrative Agent and Collateral Agent", "confidence": "high", "note": ""},
+    {"key": "governing_law", "facility": "Deal", "found": true, "value": "New York", "page": 10, "quote": "governed by the law of the State of New York", "confidence": "high", "note": ""},
+    {"key": "financial_covenants", "facility": "Deal", "found": true, "value": "Max First Lien Net Leverage 6.75x, springing at >35% revolver usage", "page": 9, "quote": "the Borrower shall not permit the First Lien Net Leverage Ratio to exceed 6.75:1.00", "confidence": "high", "note": ""},
+    {"key": "collateral_agent", "facility": "Deal", "found": true, "value": "Example Capital Bank, N.A.", "page": 1, "quote": "Example Capital Bank acts as sole security trustee for all secured parties", "confidence": "medium", "note": "TEST: fabricated quote, should be flagged"},
+    {"key": "maturity_date", "facility": "Term B Loans", "found": true, "value": "2032-03-15", "page": 3, "quote": "with respect to the Term B Loans, March 15, 2032", "confidence": "high", "note": "TEST: wrong page, should be corrected to 4"},
+    {"key": "commitment_amount", "facility": "Term B Loans", "found": true, "value": "USD 750,000,000", "page": 5, "quote": "in an aggregate principal amount of $750,000,000", "confidence": "high", "note": ""},
+    {"key": "applicable_margin", "facility": "Term B Loans", "found": true, "value": "Term SOFR + 3.25%; ABR + 2.25%", "page": 3, "quote": "3.25% per annum for Term SOFR Loans and 2.25% per annum for ABR Loans", "confidence": "high", "note": ""},
+    {"key": "rate_floor", "facility": "Term B Loans", "found": true, "value": "0.50%", "page": 4, "quote": "such rate shall be deemed to be 0.50% with respect to Term B Loans", "confidence": "high", "note": ""},
+    {"key": "upfront_fee_oid", "facility": "Term B Loans", "found": false, "value": "", "page": 0, "quote": "", "confidence": "low", "note": "OID not stated in the agreement (usually in the fee letter)."},
+    {"key": "maturity_date", "facility": "Revolving Facility", "found": true, "value": "2030-03-15", "page": 4, "quote": "with respect to the Revolving Commitments, March 15, 2030", "confidence": "high", "note": ""},
+    {"key": "commitment_fee", "facility": "Revolving Facility", "found": true, "value": "0.375% p.a. on unused commitments", "page": 3, "quote": "\"Commitment Fee Rate\" means 0.375% per annum on the average daily unused amount", "confidence": "high", "note": ""}
+  ]
+}

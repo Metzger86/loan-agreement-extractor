@@ -1,0 +1,82 @@
+# Loan Agreement Extractor
+
+![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![Gemini API](https://img.shields.io/badge/LLM-Gemini%20API-4285F4) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
+An AI agent that reads a syndicated loan **credit agreement** (often 300+ pages) and extracts the data needed to set up a new loan asset in a servicing system such as Loan IQ or WSO. It covers the parties, facilities, amounts, maturities, pricing, fees, interest terms, amortization, call protection, assignment terms and covenants.
+
+Every value comes with the **PDF page number** and a **verbatim quote** from the agreement. The tool then checks each quote against the PDF itself, which catches wrong page numbers and made-up answers before a human relies on them.
+
+## How it works
+
+```
+PDF ──► page text (PyMuPDF) ──► Gemini (structured JSON output)
+                                     │  value + page + verbatim quote + confidence
+                                     ▼
+            quote validation against the PDF ──► Excel + JSON
+            (Verified / page corrected / Check / Not found)
+```
+
+1. **Parsing**: text is extracted page by page and tagged `<<<PAGE n>>>`, so the model can cite pages.
+2. **Extraction**: Gemini returns schema-validated JSON for every field in `fields.json`. Deal-level fields get one value. Facility-level fields get one value per tranche, e.g. Revolver and Term B.
+3. **Long documents**: if the agreement is larger than `--max-chars`, it is split into overlapping page chunks. The results are merged: found values beat not-found ones, then higher confidence wins, then the earliest page wins. Conflicting values are kept in the note.
+4. **Validation**: each quote is searched for on its cited page. If it appears on another page, the page number is corrected automatically. If it appears nowhere in the PDF, the row is flagged red for manual review.
+5. **Output**: an Excel sheet colour-coded by status, plus a JSON file for loading into other systems.
+
+## Setup (Windows, free)
+
+1. Get a free API key at <https://aistudio.google.com/apikey>.
+2. In this folder:
+   ```powershell
+   python -m pip install -r requirements.txt
+   copy .env.example .env
+   ```
+3. Open `.env` and paste your key after `GEMINI_API_KEY=`.
+
+## Usage
+
+```powershell
+python extract.py "path\to\credit_agreement.pdf"
+```
+
+Result: `credit_agreement_extraction.xlsx` and `.json` next to the PDF.
+
+Options:
+
+| Option | What it does |
+|---|---|
+| `--out results.xlsx` | Output file name |
+| `--model gemini-3.6-flash` | Use a different model (default `gemini-3.8-flash`, or `GEMINI_MODEL` in `.env`) |
+| `--list-models` | Show the models your key can use |
+| `--fields my_fields.json` | Use your own field list |
+| `--max-chars 300000` | Smaller chunks, if you hit free-tier token-per-minute limits |
+| `--mock-response file.json` | Run without the API (testing) |
+
+## Try it without an API key
+
+```powershell
+python tests\make_sample_pdf.py
+python extract.py tests\sample_credit_agreement.pdf --mock-response tests\mock_response.json
+```
+
+The mock response contains one deliberately wrong page number and one made-up quote. The validator should correct the page and flag the made-up quote.
+
+## Where to find real agreements to test
+
+Public companies file their credit agreements with the SEC, usually as Exhibit 10.x to an 8-K or 10-Q. Search [EDGAR full-text search](https://efts.sec.gov/LATEST/search-index?q=%22credit%20agreement%22%20%22Term%20SOFR%22&forms=8-K) for `"credit agreement"`. Most are HTML, so open one in a browser and use **Print → Save as PDF**.
+
+## Notes and limits
+
+- **Data privacy:** on Gemini's free tier, Google may use the content you send to improve its products. Use public documents only. Never upload confidential agreements to a free tier.
+- Scanned PDFs need OCR first, e.g. `ocrmypdf`.
+- Page numbers are **PDF page numbers**, which can differ from the numbers printed on the page.
+- Some data, such as OID or upfront fees, is often in the fee letter rather than the credit agreement. It will show as *Not found*.
+- The free tier has request and token limits per minute and per day. You can see the current limits in AI Studio. The script waits and retries automatically on rate-limit errors.
+- This is a decision-support tool. Every extracted value should be reviewed by a person before it is used to set up a live asset.
+
+## Background
+
+This is an independent, open-source re-implementation of an approach I developed in a previous role in syndicated loan operations: using an LLM to pull asset-setup data out of long credit agreements, with page-level citations so every value can be verified. It contains no proprietary code, data or documents from any employer.
+
+## License
+
+[MIT](LICENSE) © 2026 Michał Sroka
