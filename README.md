@@ -86,6 +86,7 @@ Public companies file their credit agreements with the SEC, usually as Exhibit 1
 - Scanned PDFs need OCR first, e.g. `ocrmypdf`.
 - Page numbers are **PDF page numbers**, which can differ from the numbers printed on the page.
 - Some data, such as OID or upfront fees, is often in the fee letter rather than the credit agreement. It will show as *Not found*.
+- The free tier allows only about **20 requests per day per model**; a 250-page agreement needs about 7. When a model's daily limit is reached the script switches straight to the next model. Finished chunks are cached, so a run stopped by the limit can continue the next day.
 - The free tier has request and token limits per minute and per day. You can see the current limits in AI Studio. The script waits and retries automatically on rate-limit errors.
 - This is a decision-support tool. Every extracted value should be reviewed by a person before it is used to set up a live asset.
 

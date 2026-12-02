@@ -332,6 +332,9 @@ def _call_one_model(client, model: str, prompt: str, retries: int, pacer: TokenP
                 print(f"  {model}: does not support thinking level, retrying without it...")
                 low_thinking = False
                 continue
+            if code == 429 and "PerDay" in str(e):
+                # Daily request quota used up: waiting will not help until it resets.
+                raise GeminiUnavailable(f"{model}: daily free-tier request limit reached (resets at midnight Pacific time)")
             # 429 = free tier rate limit, 5xx = model overloaded / temporary problem
             if code in (429, 500, 502, 503, 504):
                 if attempt < retries:
