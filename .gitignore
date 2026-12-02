@@ -3,3 +3,5 @@ __pycache__/
 *_extraction.xlsx
 *_extraction.json
 tests/sample_output.*
+samples/
+.extract_cache/

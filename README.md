@@ -18,7 +18,7 @@ PDF ──► page text (PyMuPDF) ──► Gemini (structured JSON output)
 
 1. **Parsing**: text is extracted page by page and tagged `<<<PAGE n>>>`, so the model can cite pages.
 2. **Extraction**: Gemini returns schema-validated JSON for every field in `fields.json`. Deal-level fields get one value. Facility-level fields get one value per tranche, e.g. Revolver and Term B.
-3. **Long documents**: if the agreement is larger than `--max-chars`, it is split into overlapping page chunks. The results are merged: found values beat not-found ones, then higher confidence wins, then the earliest page wins. Conflicting values are kept in the note.
+3. **Long documents**: if the agreement is larger than `--max-chars`, it is split into overlapping page chunks. Requests are paced under the free tier's tokens-per-minute limit, and each finished chunk is cached, so an interrupted run resumes where it stopped. If a model is overloaded, the script switches to a fallback model and keeps using the one that works. The results are merged: found values beat not-found ones, then higher confidence wins, then the earliest page wins. Conflicting values are kept in the note.
 4. **Validation**: each quote is searched for on its cited page. If it appears on another page, the page number is corrected automatically. If it appears nowhere in the PDF, the row is flagged red for manual review.
 5. **Output**: an Excel sheet colour-coded by status, plus a JSON file for loading into other systems.
 
@@ -49,7 +49,9 @@ Options:
 | `--fallback-models a,b` | Models to switch to if the main one is overloaded (503), which is common on the free tier. Default: `gemini-3.6-flash,gemini-3.5-flash,gemini-2.5-flash` |
 | `--list-models` | Show the models your key can use |
 | `--fields my_fields.json` | Use your own field list |
-| `--max-chars 300000` | Smaller chunks, if you hit free-tier token-per-minute limits |
+| `--max-chars 150000` | Characters of agreement text per request (default 150k ≈ 35 pages). Smaller = faster, more reliable answers on the free tier |
+| `--tpm 220000` | Max input tokens sent per minute (free tier limit is 250k). The script paces requests to stay under it |
+| `--no-cache` | Ignore saved chunk results and call the API again |
 | `--mock-response file.json` | Run without the API (testing) |
 
 ## Try it without an API key

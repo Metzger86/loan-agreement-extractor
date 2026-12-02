@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -31,10 +32,16 @@ from openpyxl.utils import get_column_letter
 HERE = Path(__file__).parent
 DEFAULT_MODEL = "gemini-3.8-flash"
 # Used in order when the main model is overloaded (common on the free tier).
-DEFAULT_FALLBACKS = "gemini-3.6-flash,gemini-3.5-flash,gemini-2.5-flash"
+DEFAULT_FALLBACKS = "gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite"
 # Rough budget per request. 1 token is ~4 characters of English text.
 # Long agreements are split into chunks of pages when they exceed this.
-DEFAULT_MAX_CHARS = 600_000
+# 150k characters is ~40k tokens (~35 pages): small enough for the free tier to answer
+# reliably under load, and several chunks fit in the per-minute token limit.
+DEFAULT_MAX_CHARS = 150_000
+# Free tier input-token limit per minute (see AI Studio > Rate limits). Kept a little below 250k.
+DEFAULT_TPM = 220_000
+# Max seconds to wait for one response before retrying / switching model.
+REQUEST_TIMEOUT_S = 240
 
 
 # --------------------------------------------------------------------------- #
@@ -163,55 +170,121 @@ def get_client():
         sys.exit("No API key. Copy .env.example to .env and paste your key from https://aistudio.google.com/apikey")
     from google import genai
 
-    return genai.Client(api_key=key)
+    from google.genai import types
+
+    # Retries are handled below (with token pacing), so turn off the SDK's own hidden
+    # retries: on the free tier each silent retry re-sends the whole chunk and burns quota.
+    # timeout is in milliseconds: give up on a single request after REQUEST_TIMEOUT_S and retry.
+    return genai.Client(
+        api_key=key,
+        http_options=types.HttpOptions(
+            timeout=REQUEST_TIMEOUT_S * 1000,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
 
 
 class GeminiUnavailable(Exception):
     pass
 
 
-def _call_one_model(client, model: str, prompt: str, config, retries: int) -> dict:
+class TokenPacer:
+    """Keeps input tokens under a per-minute budget (free tier: 250k tokens/min per model)."""
+
+    def __init__(self, tokens_per_minute: int):
+        self.budget = tokens_per_minute
+        self.sent: list[tuple[float, int]] = []
+
+    def wait_for(self, tokens: int) -> None:
+        while True:
+            now = time.time()
+            self.sent = [(t, n) for t, n in self.sent if now - t < 60]
+            used = sum(n for _, n in self.sent)
+            if used + tokens <= self.budget or not self.sent:
+                self.sent.append((now, tokens))
+                return
+            wait = 61 - (now - self.sent[0][0])
+            print(f"  Pacing: waiting {wait:.0f}s to stay under {self.budget:,} input tokens/minute...")
+            time.sleep(max(wait, 1))
+
+
+def _retry_after(e) -> float | None:
+    """Read 'Please retry in 16.6s' from a 429 error message, if present."""
+    m = re.search(r"retry in ([\d.]+)s", str(e))
+    return float(m.group(1)) + 2 if m else None
+
+
+def _make_config(low_thinking: bool):
+    from google.genai import types
+
+    kwargs = dict(
+        system_instruction=SYSTEM_INSTRUCTION,
+        response_mime_type="application/json",
+        response_json_schema=RESPONSE_SCHEMA,
+    )
+    if low_thinking:
+        # Extraction from given text needs little reasoning; low thinking is much faster.
+        kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+    return types.GenerateContentConfig(**kwargs)
+
+
+def _call_one_model(client, model: str, prompt: str, retries: int, pacer: TokenPacer) -> dict:
     from google.genai import errors
 
-    delay = 15
+    tokens = len(prompt) // 4 + 2000  # rough estimate incl. instructions
+    low_thinking = model.startswith("gemini-3")
+    delay = 20
+    timeouts = 0
     for attempt in range(1, retries + 1):
+        pacer.wait_for(tokens)
+        t0 = time.time()
         try:
-            resp = client.models.generate_content(model=model, contents=prompt, config=config)
+            resp = client.models.generate_content(model=model, contents=prompt, config=_make_config(low_thinking))
+            print(f"  {model}: answered in {time.time() - t0:.0f}s")
             return json.loads(resp.text)
-        except errors.APIError as e:
-            code = getattr(e, "code", None)
-            # 429 = free tier rate limit, 5xx = model overloaded / temporary problem
-            if code in (429, 500, 502, 503, 504):
-                if attempt < retries:
-                    print(f"  {model}: busy or rate-limited ({code}). Waiting {delay}s (attempt {attempt}/{retries})...")
-                    time.sleep(delay)
-                    delay = min(delay * 2, 60)
-                    continue
-                raise GeminiUnavailable(f"{model}: {code} {getattr(e, 'message', '') or ''}".strip())
-            if code == 404:
-                raise GeminiUnavailable(f"{model}: model not found for this API key (run --list-models)")
-            raise
         except json.JSONDecodeError:
             if attempt < retries:
                 print("  Model returned invalid JSON, retrying...")
                 continue
             raise GeminiUnavailable(f"{model}: invalid JSON after {retries} attempts")
+        except errors.APIError as e:
+            code = getattr(e, "code", None)
+            msg = (getattr(e, "message", "") or str(e))[:200]
+            if code == 400 and low_thinking and "think" in msg.lower():
+                print(f"  {model}: does not support thinking level, retrying without it...")
+                low_thinking = False
+                continue
+            # 429 = free tier rate limit, 5xx = model overloaded / temporary problem
+            if code in (429, 500, 502, 503, 504):
+                if attempt < retries:
+                    wait = (_retry_after(e) or 60) if code == 429 else delay
+                    reason = "rate limit reached" if code == 429 else "model overloaded"
+                    print(f"  {model}: {reason} ({code}). Waiting {wait:.0f}s (attempt {attempt}/{retries})...")
+                    time.sleep(wait)
+                    delay = min(delay * 2, 90)
+                    continue
+                raise GeminiUnavailable(f"{model}: {code} {msg}".strip())
+            if code == 404:
+                raise GeminiUnavailable(f"{model}: model not found for this API key (run --list-models)")
+            raise
+        except Exception as e:
+            # Request timeouts (httpx / socket). Retry once, then move to the next model.
+            if "timeout" not in type(e).__name__.lower() and not isinstance(e, (TimeoutError, OSError)):
+                raise
+            timeouts += 1
+            print(f"  {model}: no answer after {time.time() - t0:.0f}s ({type(e).__name__}).")
+            if timeouts >= 2 or attempt == retries:
+                raise GeminiUnavailable(f"{model}: timed out")
+            print(f"  Retrying (attempt {attempt}/{retries})...")
     raise GeminiUnavailable(f"{model}: failed after retries")
 
 
-def call_gemini(client, models: list[str], prompt: str, retries: int = 3) -> tuple[dict, str]:
+def call_gemini(client, models: list[str], prompt: str, pacer: TokenPacer, retries: int = 4) -> tuple[dict, str]:
     """Try each model in order; move to the next one if a model stays overloaded."""
-    from google.genai import types
-
-    config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_INSTRUCTION,
-        response_mime_type="application/json",
-        response_json_schema=RESPONSE_SCHEMA,
-    )
     problems = []
     for model in models:
         try:
-            return _call_one_model(client, model, prompt, config, retries), model
+            return _call_one_model(client, model, prompt, retries, pacer), model
         except GeminiUnavailable as e:
             problems.append(str(e))
             if model != models[-1]:
@@ -348,7 +421,10 @@ def main() -> None:
     ap.add_argument("--model", default=os.getenv("GEMINI_MODEL", DEFAULT_MODEL))
     ap.add_argument("--fallback-models", default=os.getenv("GEMINI_FALLBACK_MODELS", DEFAULT_FALLBACKS),
                     help="Comma-separated models to try if the main one is overloaded ('' to disable)")
+    ap.add_argument("--tpm", type=int, default=int(os.getenv("GEMINI_TPM", DEFAULT_TPM)),
+                    help="Max input tokens per minute to send (free tier limit is 250k)")
     ap.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help="Max characters of agreement text per request")
+    ap.add_argument("--no-cache", action="store_true", help="Ignore cached chunk results and call the API again")
     ap.add_argument("--mock-response", type=Path, help="Use a saved JSON response instead of calling the API (testing)")
     ap.add_argument("--list-models", action="store_true", help="List Gemini models available to your API key")
     args = ap.parse_args()
@@ -374,13 +450,28 @@ def main() -> None:
     else:
         client = get_client()
         models = [args.model] + [m.strip() for m in args.fallback_models.split(",") if m.strip() and m.strip() != args.model]
+        pacer = TokenPacer(args.tpm)
+        # Each finished chunk is cached, so an interrupted run resumes where it stopped.
+        cache_dir = args.pdf.parent / ".extract_cache"
+        cache_dir.mkdir(exist_ok=True)
         results = []
         for n, (s, e) in enumerate(chunks, 1):
-            print(f"  [{n}/{len(chunks)}] pages {s + 1}-{e} -> {models[0]}")
             prompt = build_user_prompt(fields, pages_to_prompt_text(pages, s, e), (s, e), len(pages))
-            res, used = call_gemini(client, models, prompt)
+            cache_file = cache_dir / f"{args.pdf.stem}_{hashlib.sha256(prompt.encode()).hexdigest()[:16]}.json"
+            if cache_file.exists() and not args.no_cache:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                print(f"  [{n}/{len(chunks)}] pages {s + 1}-{e}: using cached result ({cached['model']})")
+                results.append(cached["result"])
+                used_models.append(cached["model"])
+                continue
+            print(f"  [{n}/{len(chunks)}] pages {s + 1}-{e} -> {models[0]}")
+            res, used = call_gemini(client, models, prompt, pacer)
+            cache_file.write_text(json.dumps({"model": used, "result": res}, ensure_ascii=False), encoding="utf-8")
             results.append(res)
             used_models.append(used)
+            if used != models[0]:
+                # Main model is overloaded: start the next chunks with the one that worked.
+                models = [used] + [m for m in models if m != used]
 
     items = order_items(validate(merge_results(results), pages), fields)
 
