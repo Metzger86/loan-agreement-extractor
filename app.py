@@ -250,6 +250,13 @@ with st.expander("How it works"):
         f"Source code: [{REPO_URL.removeprefix('https://')}]({REPO_URL})"
     )
 
+manuals = [("📘 User manual: web app (PDF)", "Manual_Web_App_Streamlit.pdf"),
+           ("💻 User manual: run on your computer (PDF)", "Manual_Local_Use.pdf")]
+for col, (label, name) in zip(st.columns([1, 1, 2]), manuals):
+    path = HERE / "docs" / name
+    if path.exists():
+        col.download_button(label, path.read_bytes(), file_name=name, mime="application/pdf")
+
 demos = load_demos()
 options = [d["demo"]["title"] for d in demos.values()] + ["⬆️ Run on your own PDF"]
 choice = st.radio("Choose an example", options, horizontal=True, label_visibility="collapsed")

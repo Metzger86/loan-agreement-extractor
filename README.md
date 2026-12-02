@@ -10,6 +10,8 @@ Every value comes with the **PDF page number** and a **verbatim quote** from the
 
 You can browse example results right away, with no installation and no API key. Click any value to see the exact passage highlighted on its page. You can also run the agent on your own PDF with your own free Gemini key.
 
+📘 **User manuals (PDF):** [Running the agent on your computer](docs/Manual_Local_Use.pdf) · [Using the web app](docs/Manual_Web_App_Streamlit.pdf)
+
 ![Web app: extracted asset setup data with page numbers and verification status](docs/app_overview.png)
 
 Each value links back to its source. The supporting quote is highlighted on the page it was found on:
