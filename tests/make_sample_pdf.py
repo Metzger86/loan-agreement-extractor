@@ -68,6 +68,18 @@ Section 6.12 First Lien Net Leverage Ratio. Solely with respect to the Revolving
 Section 9.04(b) Assignments by Lenders. Any Lender may assign all or a portion of its rights and obligations under this Agreement with the prior written consent of the Borrower (provided that no consent of the Borrower shall be required for an assignment to a Lender, an Affiliate of a Lender, an Approved Fund or, if an Event of Default has occurred and is continuing, any other assignee) and the Administrative Agent. The amount of the Commitment or Loans of the assigning Lender shall not be less than $1,000,000 in the case of Term B Loans and $5,000,000 in the case of Revolving Loans.
 
 Section 9.09 Governing Law. This Agreement shall be construed in accordance with and governed by the law of the State of New York.""",
+    """APPENDIX A - COMMITMENTS
+
+Term B Loan Commitments
+Example Capital Bank, N.A.          $400,000,000.00     53.333333333%
+Sample Securities Funding LLC       $250,000,000.00     33.333333333%
+Demo Bank PLC                       $100,000,000.00     13.333333334%
+Total                               $750,000,000.00    100.000000000%
+
+Revolving Commitments
+Example Capital Bank, N.A.           $90,000,000.00     60.000000000%
+Demo Bank PLC                        $60,000,000.00     40.000000000%
+Total                               $150,000,000.00    100.000000000%""",
 ]
 
 

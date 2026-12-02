@@ -19,8 +19,21 @@ PDF ──► page text (PyMuPDF) ──► Gemini (structured JSON output)
 1. **Parsing**: text is extracted page by page and tagged `<<<PAGE n>>>`, so the model can cite pages.
 2. **Extraction**: Gemini returns schema-validated JSON for every field in `fields.json`. Deal-level fields get one value. Facility-level fields get one value per tranche, e.g. Revolver and Term B.
 3. **Long documents**: if the agreement is larger than `--max-chars`, it is split into overlapping page chunks. Requests are paced under the free tier's tokens-per-minute limit, and each finished chunk is cached, so an interrupted run resumes where it stopped. If a model is overloaded, the script switches to a fallback model and keeps using the one that works. The results are merged: found values beat not-found ones, then higher confidence wins, then the earliest page wins. Conflicting values are kept in the note.
-4. **Validation**: each quote is searched for on its cited page. If it appears on another page, the page number is corrected automatically. If it appears nowhere in the PDF, the row is flagged red for manual review.
-5. **Output**: an Excel sheet colour-coded by status, plus a JSON file for loading into other systems.
+4. **Validation**: each quote is searched for on its cited page. If it appears on another page, the page number is corrected automatically. A quote shortened with "…" is checked part by part. If a quote appears nowhere in the PDF, the row is flagged red for manual review.
+5. **Lender commitments**: if the agreement includes a commitment schedule (e.g. Appendix A or Schedule 2.01), each Lender's commitment and % share is extracted per facility. The sum of the lender commitments is then reconciled with the facility's global commitment, and any difference is flagged. Public SEC filings often omit this schedule.
+6. **Output**: an Excel workbook with an *Asset Setup* sheet colour-coded by status, a *Lender Commitments* sheet with the reconciliation, and a JSON file for loading into other systems.
+
+Cleaning before extraction: running headers, footers, document IDs and browser print stamps that repeat on many pages are removed. Facility names are unified across chunks, so each tranche appears once, e.g. "Term Loans" and "Initial Term Loans" are both mapped to one name.
+
+| Status | Meaning |
+|---|---|
+| Verified | Quote found word-for-word on the cited page |
+| Verified (page corrected) | Quote found on a different page; page number fixed |
+| Verified (abridged quote) | Every part of a "…"-shortened quote found in order |
+| Check - quote not in PDF | Quote not found anywhere: verify manually |
+| Check - no quote | A value with no supporting quote: verify manually |
+| Not applicable | Field does not apply to this facility (e.g. commitment fee on a term loan) |
+| Not found | Not stated in the agreement |
 
 ## Setup (Windows, free)
 

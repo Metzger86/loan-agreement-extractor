@@ -56,7 +56,32 @@ def read_pdf_pages(pdf_path: Path) -> list[str]:
             "Very little text found in the PDF. It is probably a scanned image; "
             "run OCR first (e.g. 'ocrmypdf in.pdf out.pdf') and try again."
         )
-    return pages
+    return strip_headers_footers(pages)
+
+
+def strip_headers_footers(pages: list[str], edge_lines: int = 4, min_share: float = 0.3) -> list[str]:
+    """Remove lines that repeat at the top/bottom of many pages: running headers, footers,
+    document IDs, browser print stamps ('2.12.2026, 14:30 ... https://... 34/259')."""
+    if len(pages) < 5:
+        return pages
+
+    def key(line: str) -> str:
+        return re.sub(r"\d+", "#", line.strip().lower())
+
+    counts: dict[str, int] = {}
+    for p in pages:
+        lines = [ln for ln in p.splitlines() if ln.strip()]
+        for k in {key(ln) for ln in lines[:edge_lines] + lines[-edge_lines:]}:
+            counts[k] = counts.get(k, 0) + 1
+    repeated = {k for k, c in counts.items() if c >= len(pages) * min_share and len(k) > 1}
+
+    cleaned = []
+    for p in pages:
+        lines = p.splitlines()
+        nonempty = [i for i, ln in enumerate(lines) if ln.strip()]
+        edge = set(nonempty[:edge_lines] + nonempty[-edge_lines:])
+        cleaned.append("\n".join(ln for i, ln in enumerate(lines) if not (i in edge and key(ln) in repeated)))
+    return cleaned
 
 
 def build_chunks(pages: list[str], max_chars: int, overlap: int = 1) -> list[tuple[int, int]]:
@@ -92,12 +117,15 @@ Rules:
 - Use ONLY the agreement text provided. Never guess or use outside knowledge.
 - The text is split into pages marked <<<PAGE n>>>. 'page' must be the n of the page
   where the supporting text appears.
-- 'quote' must be copied VERBATIM from that page (a short, exact passage of 5-40 words
-  that proves the value). Do not paraphrase, fix typos or join text from two pages.
+- 'quote' must be ONE contiguous passage copied VERBATIM from that page (5-40 words) that
+  proves the value. Never use ellipses ("..." or "…") to skip text, never paraphrase,
+  fix typos or join text from two places. If the proof is long, quote only its key part.
 - Prefer the operative definition or clause (e.g. the definition of "Applicable Margin"
   or "Maturity Date") over summaries or the table of contents.
 - If a value is not in the provided text, set found=false, value="" and explain briefly
   in 'note'. Do not invent values.
+- If a field does not apply to a facility (e.g. commitment fee or LC fee for a term loan,
+  amortization for a revolver), set found=false, value="N/A" and note="Not applicable".
 - Deal-level fields: return exactly one item with facility="Deal".
 - Facility-level fields: return one item per facility/tranche, with facility set to the
   facility's name as used in the agreement (e.g. "Revolving Facility", "Term B Loans").
@@ -105,6 +133,13 @@ Rules:
   interpretation, "low" if uncertain.
 - Normalise dates to YYYY-MM-DD and amounts to e.g. "USD 500,000,000" in 'value'
   (the quote stays verbatim).
+- lender_commitments: if the text contains a schedule of each Lender's Commitment
+  (often "Appendix A", "Schedule 2.01" or "Schedule 1.01 - Commitments"), return one row
+  per Lender per facility: the Lender's legal name, the facility, the amount exactly as
+  stated (normalised like "USD 150,000,000") and its percentage share if the schedule
+  states one (else ""). 'quote' is the row's verbatim text, e.g. "Truist Bank $150,000,000".
+  Do NOT build this list from signature pages, notices or the definition of "Lender".
+  If there is no such schedule in the text, return an empty list.
 """
 
 
@@ -133,12 +168,29 @@ RESPONSE_SCHEMA = {
                 "required": ["key", "facility", "found", "value", "page", "quote", "confidence", "note"],
             },
         },
+        "lender_commitments": {
+            "type": "array",
+            "description": "One row per Lender per facility from a commitment schedule (e.g. Appendix A, Schedule 2.01). Empty if no such schedule is in this text.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "lender": {"type": "string"},
+                    "facility": {"type": "string"},
+                    "amount": {"type": "string"},
+                    "share_pct": {"type": "string"},
+                    "page": {"type": "integer"},
+                    "quote": {"type": "string"},
+                },
+                "required": ["lender", "facility", "amount", "share_pct", "page", "quote"],
+            },
+        },
     },
-    "required": ["facilities", "fields"],
+    "required": ["facilities", "fields", "lender_commitments"],
 }
 
 
-def build_user_prompt(fields: list[dict], doc_text: str, page_range: tuple[int, int], total_pages: int) -> str:
+def build_user_prompt(fields: list[dict], doc_text: str, page_range: tuple[int, int], total_pages: int,
+                      facilities: list[str] | None = None) -> str:
     field_lines = "\n".join(
         f'- key="{f["key"]}" ({f["level"]}-level) {f["label"]}: {f["instructions"]}' for f in fields
     )
@@ -148,11 +200,37 @@ def build_user_prompt(fields: list[dict], doc_text: str, page_range: tuple[int, 
         if (s, e) == (0, total_pages)
         else f"This is an EXCERPT: pages {s + 1}-{e} of {total_pages}. Only report values found in these pages."
     )
+    fac = ""
+    if facilities:
+        fac = (
+            "FACILITIES in this agreement (identified from its first pages). For facility-level fields, "
+            "set 'facility' to EXACTLY one of these names, even if the text uses a variant "
+            "(e.g. 'Revolving Loans' or 'Revolving Commitments' -> the revolving facility name): "
+            + "; ".join(f'"{f}"' for f in facilities) + "\n\n"
+        )
     return (
         f"Extract the following fields from the credit agreement below.\n{scope}\n\n"
-        f"FIELDS:\n{field_lines}\n\n"
+        f"{fac}FIELDS:\n{field_lines}\n\n"
         f"AGREEMENT TEXT:\n{doc_text}"
     )
+
+
+def canonical_facility(name: str, facilities: list[str]) -> str:
+    """Map a facility name variant onto one of the canonical facility names."""
+    name = (name or "Deal").strip()
+    if not facilities or name == "Deal" or name in facilities:
+        return name
+    low = name.lower()
+    for f in facilities:
+        if f.lower() == low:
+            return f
+    for word in ("revolv", "swing", "letter of credit", "term"):
+        if word in low:
+            group = "revolv" if word in ("revolv", "swing", "letter of credit") else "term"
+            matches = [f for f in facilities if group in f.lower()]
+            if len(matches) == 1:
+                return matches[0]
+    return name
 
 
 # --------------------------------------------------------------------------- #
@@ -324,28 +402,106 @@ def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9%$.,]+", "", text)      # ignore spacing/punctuation differences
 
 
+def parse_amount(text: str) -> float | None:
+    """'USD 150,000,000' / '$150.0 million' -> 150000000.0"""
+    m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(million|mm|m|billion|bn)?\b", str(text or "").lower())
+    if not m:
+        return None
+    num = float(m.group(1).replace(",", ""))
+    mult = {"million": 1e6, "mm": 1e6, "m": 1e6, "billion": 1e9, "bn": 1e9}.get(m.group(2) or "", 1)
+    return num * mult
+
+
+def merge_commitments(results: list[dict], facilities: list[str]) -> list[dict]:
+    rows, seen = [], set()
+    for res in results:
+        for r in res.get("lender_commitments", []) or []:
+            r = {**r, "facility": canonical_facility(r.get("facility", ""), facilities), "found": True}
+            k = (r.get("lender", "").strip().lower(), r["facility"], parse_amount(r.get("amount")))
+            if k[0] and k not in seen:
+                seen.add(k)
+                rows.append(r)
+    return rows
+
+
+def reconcile_commitments(rows: list[dict], items: list[dict]) -> list[dict]:
+    """Per facility: total of lender commitments vs the global commitment amount, plus % shares."""
+    summary = []
+    for fac in sorted({r["facility"] for r in rows}):
+        fac_rows = [r for r in rows if r["facility"] == fac]
+        total = sum(parse_amount(r.get("amount")) or 0 for r in fac_rows)
+        for r in fac_rows:
+            amt = parse_amount(r.get("amount")) or 0
+            r["share_calc"] = round(amt / total * 100, 6) if total else None
+        glob = next((parse_amount(it.get("value")) for it in items
+                     if it.get("key") == "commitment_amount" and it.get("facility") == fac and it.get("found")), None)
+        if glob is None:
+            status = "Check - no global commitment to compare"
+        elif abs(glob - total) < 0.5:
+            status = "Total matches global commitment"
+        else:
+            status = "Check - total differs from global commitment"
+        summary.append({"facility": fac, "lenders": len(fac_rows), "total": total, "global": glob, "status": status})
+    return summary
+
+
+NA_VALUES = {"n/a", "na", "not applicable", "none", "-"}
+ELLIPSIS = re.compile(r"\.\s*\.\s*\.|…|\[\s*\.\.\.\s*\]")
+
+
+def _window(norm_pages: list[str], p: int) -> str:
+    """Text of page p plus its neighbours (quotes can run across a page break)."""
+    lo, hi = max(p - 2, 0), min(p + 1, len(norm_pages))
+    return "".join(norm_pages[lo:hi])
+
+
+def _quote_found(quote: str, text: str) -> str | None:
+    """'exact' if the quote is in text; 'abridged' if every part between ellipses is, in order."""
+    q = _norm(quote)
+    if q and q in text:
+        return "exact"
+    parts = [_norm(x) for x in ELLIPSIS.split(quote)]
+    parts = [x for x in parts if len(x) >= 6]
+    if len(parts) >= 2 or (parts and ELLIPSIS.search(quote)):
+        pos = 0
+        for part in parts:
+            pos = text.find(part, pos)
+            if pos < 0:
+                return None
+            pos += len(part)
+        return "abridged"
+    return None
+
+
 def validate(items: list[dict], pages: list[str]) -> list[dict]:
     norm_pages = [_norm(p) for p in pages]
     for it in items:
         if not it.get("found"):
-            it["status"] = "Not found"
+            na = str(it.get("value", "")).strip().lower() in NA_VALUES or "not applicable" in it.get("note", "").lower()
+            it["status"] = "Not applicable" if na else "Not found"
             continue
-        q = _norm(it.get("quote", ""))
+        if str(it.get("value", "")).strip().lower() in NA_VALUES and len(_norm(it.get("quote", ""))) < 8:
+            it["status"] = "Not applicable"
+            continue
         p = int(it.get("page") or 0)
-        if len(q) < 8:
+        if len(_norm(it.get("quote", ""))) < 8:
             it["status"] = "Check - no quote"
-        elif 1 <= p <= len(pages) and q in norm_pages[p - 1]:
-            it["status"] = "Verified"
+            continue
+        label = {"exact": "Verified", "abridged": "Verified (abridged quote)"}
+        if 1 <= p <= len(pages) and (how := _quote_found(it["quote"], norm_pages[p - 1])):
+            it["status"] = label[how]
+            continue
+        if 1 <= p <= len(pages) and not any(_quote_found(it["quote"], norm_pages[i]) for i in (p - 2, p) if 0 <= i < len(pages)) \
+                and (how := _quote_found(it["quote"], _window(norm_pages, p))):
+            it["status"] = label[how]  # quote runs across a page break
+            continue
+        hit = next((i + 1 for i in range(len(pages)) if _quote_found(it["quote"], norm_pages[i])), None)
+        if hit:
+            it["note"] = (it.get("note", "") + f" | Page corrected from {p} to {hit}").strip(" |")
+            it["page"] = hit
+            it["status"] = "Verified (page corrected)"
         else:
-            hits = [i + 1 for i, np_ in enumerate(norm_pages) if q in np_]
-            if not hits and 1 < p <= len(pages):  # quote may run across a page break
-                hits = [p - 1] if q in norm_pages[p - 2] + norm_pages[p - 1] else []
-            if hits:
-                it["note"] = (it.get("note", "") + f" | Page corrected from {p} to {hits[0]}").strip(" |")
-                it["page"] = hits[0]
-                it["status"] = "Verified (page corrected)"
-            else:
-                it["status"] = "Check - quote not in PDF"
+            it["status"] = "Check - quote not in PDF"
     return items
 
 
@@ -355,6 +511,10 @@ def validate(items: list[dict], pages: list[str]) -> list[dict]:
 STATUS_FILL = {
     "Verified": "C6EFCE",
     "Verified (page corrected)": "DDEBF7",
+    "Verified (abridged quote)": "E2EFDA",
+    "Not applicable": "F2F2F2",
+    "Total matches global commitment": "C6EFCE",
+    "Check - total differs from global commitment": "FFC7CE",
     "Check - no quote": "FFEB9C",
     "Check - quote not in PDF": "FFC7CE",
     "Not found": "EDEDED",
@@ -366,7 +526,9 @@ def order_items(items: list[dict], fields: list[dict]) -> list[dict]:
     return sorted(items, key=lambda it: (it.get("facility", "Deal") != "Deal", it.get("facility", ""), order.get(it.get("key"), 999)))
 
 
-def write_excel(items: list[dict], fields: list[dict], out: Path, meta: dict) -> None:
+def write_excel(items: list[dict], fields: list[dict], out: Path, meta: dict,
+                commitments: list[dict] | None = None, summary: list[dict] | None = None) -> None:
+    commitments, summary = commitments or [], summary or []
     labels = {f["key"]: f for f in fields}
     wb = Workbook()
     ws = wb.active
@@ -401,6 +563,34 @@ def write_excel(items: list[dict], fields: list[dict], out: Path, meta: dict) ->
             c.alignment = Alignment(wrap_text=True, vertical="top")
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
+
+    lc = wb.create_sheet("Lender Commitments")
+    lc.append(["Facility", "Lender", "Commitment", "Share % (stated)", "Share % (calculated)", "PDF page", "Status", "Source quote"])
+    for c in lc[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1F3864")
+    if not commitments:
+        lc.append(["No lender commitment schedule found in this document. Public filings often omit it (e.g. Appendix A / Schedule 2.01)."])
+    for r in commitments:
+        lc.append([r["facility"], r.get("lender", ""), parse_amount(r.get("amount")), r.get("share_pct", ""),
+                   r.get("share_calc"), r.get("page"), r.get("status", ""), r.get("quote", "")])
+        lc.cell(row=lc.max_row, column=3).number_format = "#,##0.00"
+        fill = STATUS_FILL.get(r.get("status", ""))
+        if fill:
+            lc.cell(row=lc.max_row, column=7).fill = PatternFill("solid", fgColor=fill)
+    if summary:
+        lc.append([])
+        lc.append(["Reconciliation", "Lenders", "Sum of lender commitments", "Global commitment", "", "", "Status"])
+        for c in lc[lc.max_row]:
+            c.font = Font(bold=True)
+        for s in summary:
+            lc.append([s["facility"], s["lenders"], s["total"], s["global"], "", "", s["status"]])
+            for col in (3, 4):
+                lc.cell(row=lc.max_row, column=col).number_format = "#,##0.00"
+            fill = STATUS_FILL.get(s["status"], "FFEB9C")
+            lc.cell(row=lc.max_row, column=7).fill = PatternFill("solid", fgColor=fill)
+    for i, w in enumerate([24, 40, 18, 15, 18, 9, 34, 60], 1):
+        lc.column_dimensions[get_column_letter(i)].width = w
 
     info = wb.create_sheet("Run info")
     for k, v in meta.items():
@@ -455,9 +645,16 @@ def main() -> None:
         cache_dir = args.pdf.parent / ".extract_cache"
         cache_dir.mkdir(exist_ok=True)
         results = []
+        facilities: list[str] = []  # canonical names, taken from the first chunk (cover + definitions)
         for n, (s, e) in enumerate(chunks, 1):
-            prompt = build_user_prompt(fields, pages_to_prompt_text(pages, s, e), (s, e), len(pages))
-            cache_file = cache_dir / f"{args.pdf.stem}_{hashlib.sha256(prompt.encode()).hexdigest()[:16]}.json"
+            if n > 1 and not facilities and results:
+                facilities = [f for f in results[0].get("facilities", []) if f and f != "Deal"]
+                if facilities:
+                    print(f"  Facilities: {', '.join(facilities)}")
+            prompt = build_user_prompt(fields, pages_to_prompt_text(pages, s, e), (s, e), len(pages), facilities)
+            # Cache key covers prompt, instructions and schema, so any change to them re-runs the chunk.
+            key_src = prompt + SYSTEM_INSTRUCTION + json.dumps(RESPONSE_SCHEMA, sort_keys=True)
+            cache_file = cache_dir / f"{args.pdf.stem}_{hashlib.sha256(key_src.encode()).hexdigest()[:16]}.json"
             if cache_file.exists() and not args.no_cache:
                 cached = json.loads(cache_file.read_text(encoding="utf-8"))
                 print(f"  [{n}/{len(chunks)}] pages {s + 1}-{e}: using cached result ({cached['model']})")
@@ -473,7 +670,13 @@ def main() -> None:
                 # Main model is overloaded: start the next chunks with the one that worked.
                 models = [used] + [m for m in models if m != used]
 
+    canon = [f for f in results[0].get("facilities", []) if f and f != "Deal"] if results else []
+    for res in results:
+        for it in res.get("fields", []):
+            it["facility"] = canonical_facility(it.get("facility", "Deal"), canon)
     items = order_items(validate(merge_results(results), pages), fields)
+    commitments = validate(merge_commitments(results, canon), pages)
+    summary = reconcile_commitments(commitments, items)
 
     out = args.out or args.pdf.with_name(args.pdf.stem + "_extraction.xlsx")
     meta = {
@@ -483,15 +686,24 @@ def main() -> None:
         "Requests": len(results),
         "Run at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "Duration (s)": round(time.time() - started, 1),
-        "Facilities": ", ".join(sorted({f for r in results for f in r.get("facilities", [])})),
+        "Facilities": ", ".join(canon) or ", ".join(sorted({it.get("facility", "") for it in items} - {"Deal"})),
     }
-    write_excel(items, fields, out, meta)
-    out.with_suffix(".json").write_text(json.dumps({"meta": meta, "fields": items}, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_excel(items, fields, out, meta, commitments, summary)
+    out.with_suffix(".json").write_text(
+        json.dumps({"meta": meta, "fields": items, "lender_commitments": commitments, "commitment_reconciliation": summary},
+                   indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
 
     counts: dict[str, int] = {}
     for it in items:
         counts[it["status"]] = counts.get(it["status"], 0) + 1
     print("Done. " + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
+    if commitments:
+        for s in summary:
+            print(f"  Lender commitments - {s['facility']}: {s['lenders']} lenders, total {s['total']:,.2f} -> {s['status']}")
+    else:
+        print("  Lender commitments: no commitment schedule found (public filings often omit it).")
     print(f"Saved: {out}  (+ {out.with_suffix('.json').name})")
 
 

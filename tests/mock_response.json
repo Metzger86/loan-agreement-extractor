@@ -10,10 +10,20 @@
     {"key": "collateral_agent", "facility": "Deal", "found": true, "value": "Example Capital Bank, N.A.", "page": 1, "quote": "Example Capital Bank acts as sole security trustee for all secured parties", "confidence": "medium", "note": "TEST: fabricated quote, should be flagged"},
     {"key": "maturity_date", "facility": "Term B Loans", "found": true, "value": "2032-03-15", "page": 3, "quote": "with respect to the Term B Loans, March 15, 2032", "confidence": "high", "note": "TEST: wrong page, should be corrected to 4"},
     {"key": "commitment_amount", "facility": "Term B Loans", "found": true, "value": "USD 750,000,000", "page": 5, "quote": "in an aggregate principal amount of $750,000,000", "confidence": "high", "note": ""},
-    {"key": "applicable_margin", "facility": "Term B Loans", "found": true, "value": "Term SOFR + 3.25%; ABR + 2.25%", "page": 3, "quote": "3.25% per annum for Term SOFR Loans and 2.25% per annum for ABR Loans", "confidence": "high", "note": ""},
+    {"key": "applicable_margin", "facility": "Term Loans", "found": true, "value": "Term SOFR + 3.25%; ABR + 2.25%", "page": 3, "quote": "3.25% per annum for Term SOFR Loans and 2.25% per annum for ABR Loans", "confidence": "high", "note": "TEST: facility name variant, should map to 'Term B Loans'"},
     {"key": "rate_floor", "facility": "Term B Loans", "found": true, "value": "0.50%", "page": 4, "quote": "such rate shall be deemed to be 0.50% with respect to Term B Loans", "confidence": "high", "note": ""},
+    {"key": "amortization", "facility": "Term B Loans", "found": true, "value": "0.25% quarterly from 2025-06-30", "page": 5, "quote": "The Borrower shall repay Term B Loans on the last Business Day of each March, June, September and December, ... in an amount equal to 0.25% of the aggregate principal amount", "confidence": "high", "note": "TEST: abridged quote with ellipsis"},
+    {"key": "commitment_fee", "facility": "Term B Loans", "found": false, "value": "N/A", "page": 0, "quote": "", "confidence": "high", "note": "Not applicable"},
     {"key": "upfront_fee_oid", "facility": "Term B Loans", "found": false, "value": "", "page": 0, "quote": "", "confidence": "low", "note": "OID not stated in the agreement (usually in the fee letter)."},
+    {"key": "commitment_amount", "facility": "Revolving Loans", "found": true, "value": "USD 150,000,000", "page": 5, "quote": "not to exceed $150,000,000 at any time outstanding", "confidence": "high", "note": "TEST: facility name variant, should map to 'Revolving Facility'"},
     {"key": "maturity_date", "facility": "Revolving Facility", "found": true, "value": "2030-03-15", "page": 4, "quote": "with respect to the Revolving Commitments, March 15, 2030", "confidence": "high", "note": ""},
     {"key": "commitment_fee", "facility": "Revolving Facility", "found": true, "value": "0.375% p.a. on unused commitments", "page": 3, "quote": "\"Commitment Fee Rate\" means 0.375% per annum on the average daily unused amount", "confidence": "high", "note": ""}
+  ],
+  "lender_commitments": [
+    {"lender": "Example Capital Bank, N.A.", "facility": "Term B Loans", "amount": "USD 400,000,000.00", "share_pct": "53.333333333%", "page": 11, "quote": "Example Capital Bank, N.A. $400,000,000.00 53.333333333%"},
+    {"lender": "Sample Securities Funding LLC", "facility": "Term B Loans", "amount": "USD 250,000,000.00", "share_pct": "33.333333333%", "page": 11, "quote": "Sample Securities Funding LLC $250,000,000.00 33.333333333%"},
+    {"lender": "Demo Bank PLC", "facility": "Term B Loan Commitments", "amount": "USD 100,000,000.00", "share_pct": "13.333333334%", "page": 11, "quote": "Demo Bank PLC $100,000,000.00 13.333333334%"},
+    {"lender": "Example Capital Bank, N.A.", "facility": "Revolving Commitments", "amount": "USD 90,000,000.00", "share_pct": "60.000000000%", "page": 11, "quote": "Example Capital Bank, N.A. $90,000,000.00 60.000000000%"},
+    {"lender": "Demo Bank PLC", "facility": "Revolving Facility", "amount": "USD 50,000,000.00", "share_pct": "40.000000000%", "page": 11, "quote": "Demo Bank PLC $50,000,000.00 40.000000000%", "_test": "wrong amount: quote not in PDF and total should NOT match"}
   ]
 }
