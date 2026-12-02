@@ -5,3 +5,4 @@ __pycache__/
 tests/sample_output.*
 samples/
 .extract_cache/
+.claude/

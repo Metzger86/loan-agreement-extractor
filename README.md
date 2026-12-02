@@ -6,6 +6,16 @@ An AI agent that reads a syndicated loan **credit agreement** (often 300+ pages)
 
 Every value comes with the **PDF page number** and a **verbatim quote** from the agreement. The tool then checks each quote against the PDF itself, which catches wrong page numbers and made-up answers before a human relies on them.
 
+### ▶ Live demo: **[open the web app](https://loan-agreement-extractor.streamlit.app)**
+
+You can browse example results right away, with no installation and no API key. Click any value to see the exact passage highlighted on its page. You can also run the agent on your own PDF with your own free Gemini key.
+
+![Web app: extracted asset setup data with page numbers and verification status](docs/app_overview.png)
+
+Each value links back to its source. The supporting quote is highlighted on the page it was found on:
+
+![Supporting quote highlighted in the agreement](docs/citation_example.png)
+
 ## How it works
 
 ```
@@ -66,6 +76,18 @@ Options:
 | `--tpm 220000` | Max input tokens sent per minute (free tier limit is 250k). The script paces requests to stay under it |
 | `--no-cache` | Ignore saved chunk results and call the API again |
 | `--mock-response file.json` | Run without the API (testing) |
+
+## Web app
+
+```powershell
+streamlit run app.py
+```
+
+The app is `app.py`. Example results are packaged in `demo/<name>/`: the report plus pre-rendered, highlighted page images, so the large PDF itself does not need to be in the repository. To add an example from your own run:
+
+```powershell
+python demo\build_demo.py samples\agreement_extraction.json samples\agreement.pdf my_example "Title shown in the app" "https://link-to-source"
+```
 
 ## Try it without an API key
 

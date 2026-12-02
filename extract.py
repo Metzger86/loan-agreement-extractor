@@ -52,7 +52,7 @@ def read_pdf_pages(pdf_path: Path) -> list[str]:
     with pymupdf.open(pdf_path) as doc:
         pages = [page.get_text("text") for page in doc]
     if sum(len(p.strip()) for p in pages) < 200:
-        sys.exit(
+        raise ExtractionError(
             "Very little text found in the PDF. It is probably a scanned image; "
             "run OCR first (e.g. 'ocrmypdf in.pdf out.pdf') and try again."
         )
@@ -236,16 +236,25 @@ def canonical_facility(name: str, facilities: list[str]) -> str:
 # --------------------------------------------------------------------------- #
 # 3. Gemini call
 # --------------------------------------------------------------------------- #
-def get_client():
-    try:
-        from dotenv import load_dotenv
+class ExtractionError(Exception):
+    """A problem the user can act on (no API key, scanned PDF, all models unavailable)."""
 
-        load_dotenv(HERE / ".env")
-    except ImportError:
-        pass
-    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
+def _log(msg: str) -> None:  # replaced by run_extraction(log=...)
+    print(msg)
+
+
+def get_client(api_key: str | None = None):
+    if not api_key:
+        try:
+            from dotenv import load_dotenv
+
+            load_dotenv(HERE / ".env")
+        except ImportError:
+            pass
+    key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not key:
-        sys.exit("No API key. Copy .env.example to .env and paste your key from https://aistudio.google.com/apikey")
+        raise ExtractionError("No API key. Copy .env.example to .env and paste your key from https://aistudio.google.com/apikey")
     from google import genai
 
     from google.genai import types
@@ -282,7 +291,7 @@ class TokenPacer:
                 self.sent.append((now, tokens))
                 return
             wait = 61 - (now - self.sent[0][0])
-            print(f"  Pacing: waiting {wait:.0f}s to stay under {self.budget:,} input tokens/minute...")
+            _log(f"  Pacing: waiting {wait:.0f}s to stay under {self.budget:,} input tokens/minute...")
             time.sleep(max(wait, 1))
 
 
@@ -318,18 +327,18 @@ def _call_one_model(client, model: str, prompt: str, retries: int, pacer: TokenP
         t0 = time.time()
         try:
             resp = client.models.generate_content(model=model, contents=prompt, config=_make_config(low_thinking))
-            print(f"  {model}: answered in {time.time() - t0:.0f}s")
+            _log(f"  {model}: answered in {time.time() - t0:.0f}s")
             return json.loads(resp.text)
         except json.JSONDecodeError:
             if attempt < retries:
-                print("  Model returned invalid JSON, retrying...")
+                _log("  Model returned invalid JSON, retrying...")
                 continue
             raise GeminiUnavailable(f"{model}: invalid JSON after {retries} attempts")
         except errors.APIError as e:
             code = getattr(e, "code", None)
             msg = (getattr(e, "message", "") or str(e))[:200]
             if code == 400 and low_thinking and "think" in msg.lower():
-                print(f"  {model}: does not support thinking level, retrying without it...")
+                _log(f"  {model}: does not support thinking level, retrying without it...")
                 low_thinking = False
                 continue
             if code == 429 and "PerDay" in str(e):
@@ -340,7 +349,7 @@ def _call_one_model(client, model: str, prompt: str, retries: int, pacer: TokenP
                 if attempt < retries:
                     wait = (_retry_after(e) or 60) if code == 429 else delay
                     reason = "rate limit reached" if code == 429 else "model overloaded"
-                    print(f"  {model}: {reason} ({code}). Waiting {wait:.0f}s (attempt {attempt}/{retries})...")
+                    _log(f"  {model}: {reason} ({code}). Waiting {wait:.0f}s (attempt {attempt}/{retries})...")
                     time.sleep(wait)
                     delay = min(delay * 2, 90)
                     continue
@@ -353,10 +362,10 @@ def _call_one_model(client, model: str, prompt: str, retries: int, pacer: TokenP
             if "timeout" not in type(e).__name__.lower() and not isinstance(e, (TimeoutError, OSError)):
                 raise
             timeouts += 1
-            print(f"  {model}: no answer after {time.time() - t0:.0f}s ({type(e).__name__}).")
+            _log(f"  {model}: no answer after {time.time() - t0:.0f}s ({type(e).__name__}).")
             if timeouts >= 2 or attempt == retries:
                 raise GeminiUnavailable(f"{model}: timed out")
-            print(f"  Retrying (attempt {attempt}/{retries})...")
+            _log(f"  Retrying (attempt {attempt}/{retries})...")
     raise GeminiUnavailable(f"{model}: failed after retries")
 
 
@@ -369,8 +378,8 @@ def call_gemini(client, models: list[str], prompt: str, pacer: TokenPacer, retri
         except GeminiUnavailable as e:
             problems.append(str(e))
             if model != models[-1]:
-                print(f"  Switching to fallback model {models[models.index(model) + 1]}...")
-    sys.exit("All models failed. Try again in a few minutes.\n  " + "\n  ".join(problems))
+                _log(f"  Switching to fallback model {models[models.index(model) + 1]}...")
+    raise ExtractionError("All models failed. Try again in a few minutes.\n  " + "\n  ".join(problems))
 
 
 # --------------------------------------------------------------------------- #
@@ -632,46 +641,110 @@ def main() -> None:
         ap.error("give a PDF path (or --list-models)")
 
     fields = json.loads(args.fields.read_text(encoding="utf-8"))["fields"]
-    pages = read_pdf_pages(args.pdf)
-    chunks = build_chunks(pages, args.max_chars)
-    print(f"{args.pdf.name}: {len(pages)} pages, {sum(map(len, pages)):,} characters, {len(chunks)} request(s)")
+    mock = json.loads(args.mock_response.read_text(encoding="utf-8")) if args.mock_response else None
+    try:
+        report = run_extraction(
+            args.pdf, fields=fields, model=args.model,
+            fallback_models=[m.strip() for m in args.fallback_models.split(",") if m.strip()],
+            tpm=args.tpm, max_chars=args.max_chars, use_cache=not args.no_cache, mock_response=mock,
+        )
+    except ExtractionError as e:
+        sys.exit(str(e))
+
+    out = args.out or args.pdf.with_name(args.pdf.stem + "_extraction.xlsx")
+    save_outputs(report, fields, out)
+
+    counts: dict[str, int] = {}
+    for it in report["fields"]:
+        counts[it["status"]] = counts.get(it["status"], 0) + 1
+    print("Done. " + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
+    if report["lender_commitments"]:
+        for s in report["commitment_reconciliation"]:
+            print(f"  Lender commitments - {s['facility']}: {s['lenders']} lenders, total {s['total']:,.2f} -> {s['status']}")
+    else:
+        print("  Lender commitments: no commitment schedule found (public filings often omit it).")
+    print(f"Saved: {out}  (+ {out.with_suffix('.json').name})")
+
+
+def save_outputs(report: dict, fields: list[dict], out: Path) -> None:
+    """Write the Excel workbook and the JSON report."""
+    write_excel(report["fields"], fields, out, report["meta"], report["lender_commitments"], report["commitment_reconciliation"])
+    out.with_suffix(".json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def load_fields(path: Path | None = None) -> list[dict]:
+    return json.loads((path or HERE / "fields.json").read_text(encoding="utf-8"))["fields"]
+
+
+def run_extraction(
+    pdf_path: Path,
+    fields: list[dict] | None = None,
+    model: str = DEFAULT_MODEL,
+    fallback_models: list[str] | None = None,
+    api_key: str | None = None,
+    tpm: int = DEFAULT_TPM,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    use_cache: bool = True,
+    cache_dir: Path | None = None,
+    mock_response: dict | None = None,
+    log=print,
+    on_progress=None,
+) -> dict:
+    """Run the whole pipeline on one PDF and return the report dict
+    {meta, fields, lender_commitments, commitment_reconciliation}.
+    log(msg) receives progress messages; on_progress(done, total) is called after each chunk."""
+    global _log
+    _log = log
+    pdf_path = Path(pdf_path)
+    fields = fields or load_fields()
+    if fallback_models is None:
+        fallback_models = DEFAULT_FALLBACKS.split(",")
+    pages = read_pdf_pages(pdf_path)
+    chunks = build_chunks(pages, max_chars)
+    log(f"{pdf_path.name}: {len(pages)} pages, {sum(map(len, pages)):,} characters, {len(chunks)} request(s)")
 
     started = time.time()
     used_models: list[str] = []
-    if args.mock_response:
-        results = [json.loads(args.mock_response.read_text(encoding="utf-8"))]
+    if mock_response is not None:
+        results = [mock_response]
     else:
-        client = get_client()
-        models = [args.model] + [m.strip() for m in args.fallback_models.split(",") if m.strip() and m.strip() != args.model]
-        pacer = TokenPacer(args.tpm)
+        client = get_client(api_key)
+        models = [model] + [m for m in fallback_models if m != model]
+        pacer = TokenPacer(tpm)
         # Each finished chunk is cached, so an interrupted run resumes where it stopped.
-        cache_dir = args.pdf.parent / ".extract_cache"
-        cache_dir.mkdir(exist_ok=True)
+        cache_dir = cache_dir or pdf_path.parent / ".extract_cache"
+        if use_cache:
+            cache_dir.mkdir(exist_ok=True)
         results = []
         facilities: list[str] = []  # canonical names, taken from the first chunk (cover + definitions)
         for n, (s, e) in enumerate(chunks, 1):
+            if on_progress:
+                on_progress(n - 1, len(chunks))
             if n > 1 and not facilities and results:
                 facilities = [f for f in results[0].get("facilities", []) if f and f != "Deal"]
                 if facilities:
-                    print(f"  Facilities: {', '.join(facilities)}")
+                    log(f"  Facilities: {', '.join(facilities)}")
             prompt = build_user_prompt(fields, pages_to_prompt_text(pages, s, e), (s, e), len(pages), facilities)
             # Cache key covers prompt, instructions and schema, so any change to them re-runs the chunk.
             key_src = prompt + SYSTEM_INSTRUCTION + json.dumps(RESPONSE_SCHEMA, sort_keys=True)
-            cache_file = cache_dir / f"{args.pdf.stem}_{hashlib.sha256(key_src.encode()).hexdigest()[:16]}.json"
-            if cache_file.exists() and not args.no_cache:
+            cache_file = cache_dir / f"{pdf_path.stem}_{hashlib.sha256(key_src.encode()).hexdigest()[:16]}.json"
+            if use_cache and cache_file.exists():
                 cached = json.loads(cache_file.read_text(encoding="utf-8"))
-                print(f"  [{n}/{len(chunks)}] pages {s + 1}-{e}: using cached result ({cached['model']})")
+                log(f"  [{n}/{len(chunks)}] pages {s + 1}-{e}: using cached result ({cached['model']})")
                 results.append(cached["result"])
                 used_models.append(cached["model"])
                 continue
-            print(f"  [{n}/{len(chunks)}] pages {s + 1}-{e} -> {models[0]}")
+            log(f"  [{n}/{len(chunks)}] pages {s + 1}-{e} -> {models[0]}")
             res, used = call_gemini(client, models, prompt, pacer)
-            cache_file.write_text(json.dumps({"model": used, "result": res}, ensure_ascii=False), encoding="utf-8")
+            if use_cache:
+                cache_file.write_text(json.dumps({"model": used, "result": res}, ensure_ascii=False), encoding="utf-8")
             results.append(res)
             used_models.append(used)
             if used != models[0]:
                 # Main model is overloaded: start the next chunks with the one that worked.
                 models = [used] + [m for m in models if m != used]
+        if on_progress:
+            on_progress(len(chunks), len(chunks))
 
     canon = [f for f in results[0].get("facilities", []) if f and f != "Deal"] if results else []
     for res in results:
@@ -681,33 +754,16 @@ def main() -> None:
     commitments = validate(merge_commitments(results, canon), pages)
     summary = reconcile_commitments(commitments, items)
 
-    out = args.out or args.pdf.with_name(args.pdf.stem + "_extraction.xlsx")
     meta = {
-        "Source file": args.pdf.name,
+        "Source file": pdf_path.name,
         "Pages": len(pages),
-        "Model": "mock response" if args.mock_response else ", ".join(sorted(set(used_models))),
+        "Model": "mock response" if mock_response is not None else ", ".join(sorted(set(used_models))),
         "Requests": len(results),
         "Run at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "Duration (s)": round(time.time() - started, 1),
         "Facilities": ", ".join(canon) or ", ".join(sorted({it.get("facility", "") for it in items} - {"Deal"})),
     }
-    write_excel(items, fields, out, meta, commitments, summary)
-    out.with_suffix(".json").write_text(
-        json.dumps({"meta": meta, "fields": items, "lender_commitments": commitments, "commitment_reconciliation": summary},
-                   indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
-
-    counts: dict[str, int] = {}
-    for it in items:
-        counts[it["status"]] = counts.get(it["status"], 0) + 1
-    print("Done. " + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
-    if commitments:
-        for s in summary:
-            print(f"  Lender commitments - {s['facility']}: {s['lenders']} lenders, total {s['total']:,.2f} -> {s['status']}")
-    else:
-        print("  Lender commitments: no commitment schedule found (public filings often omit it).")
-    print(f"Saved: {out}  (+ {out.with_suffix('.json').name})")
+    return {"meta": meta, "fields": items, "lender_commitments": commitments, "commitment_reconciliation": summary}
 
 
 if __name__ == "__main__":
