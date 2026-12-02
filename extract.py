@@ -30,6 +30,8 @@ from openpyxl.utils import get_column_letter
 
 HERE = Path(__file__).parent
 DEFAULT_MODEL = "gemini-3.8-flash"
+# Used in order when the main model is overloaded (common on the free tier).
+DEFAULT_FALLBACKS = "gemini-3.6-flash,gemini-3.5-flash,gemini-2.5-flash"
 # Rough budget per request. 1 token is ~4 characters of English text.
 # Long agreements are split into chunks of pages when they exceed this.
 DEFAULT_MAX_CHARS = 600_000
@@ -164,33 +166,57 @@ def get_client():
     return genai.Client(api_key=key)
 
 
-def call_gemini(client, model: str, prompt: str, retries: int = 5) -> dict:
-    from google.genai import errors, types
+class GeminiUnavailable(Exception):
+    pass
+
+
+def _call_one_model(client, model: str, prompt: str, config, retries: int) -> dict:
+    from google.genai import errors
+
+    delay = 15
+    for attempt in range(1, retries + 1):
+        try:
+            resp = client.models.generate_content(model=model, contents=prompt, config=config)
+            return json.loads(resp.text)
+        except errors.APIError as e:
+            code = getattr(e, "code", None)
+            # 429 = free tier rate limit, 5xx = model overloaded / temporary problem
+            if code in (429, 500, 502, 503, 504):
+                if attempt < retries:
+                    print(f"  {model}: busy or rate-limited ({code}). Waiting {delay}s (attempt {attempt}/{retries})...")
+                    time.sleep(delay)
+                    delay = min(delay * 2, 60)
+                    continue
+                raise GeminiUnavailable(f"{model}: {code} {getattr(e, 'message', '') or ''}".strip())
+            if code == 404:
+                raise GeminiUnavailable(f"{model}: model not found for this API key (run --list-models)")
+            raise
+        except json.JSONDecodeError:
+            if attempt < retries:
+                print("  Model returned invalid JSON, retrying...")
+                continue
+            raise GeminiUnavailable(f"{model}: invalid JSON after {retries} attempts")
+    raise GeminiUnavailable(f"{model}: failed after retries")
+
+
+def call_gemini(client, models: list[str], prompt: str, retries: int = 3) -> tuple[dict, str]:
+    """Try each model in order; move to the next one if a model stays overloaded."""
+    from google.genai import types
 
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
         response_mime_type="application/json",
         response_json_schema=RESPONSE_SCHEMA,
     )
-    delay = 20
-    for attempt in range(1, retries + 1):
+    problems = []
+    for model in models:
         try:
-            resp = client.models.generate_content(model=model, contents=prompt, config=config)
-            return json.loads(resp.text)
-        except errors.APIError as e:
-            # 429 = free tier rate limit, 5xx = temporary server problem -> wait and retry
-            if getattr(e, "code", None) in (429, 500, 502, 503, 504) and attempt < retries:
-                print(f"  API busy or rate-limited ({e.code}). Waiting {delay}s (attempt {attempt}/{retries})...")
-                time.sleep(delay)
-                delay = min(delay * 2, 120)
-                continue
-            raise
-        except json.JSONDecodeError:
-            if attempt < retries:
-                print("  Model returned invalid JSON, retrying...")
-                continue
-            raise
-    raise RuntimeError("Gemini call failed after retries")
+            return _call_one_model(client, model, prompt, config, retries), model
+        except GeminiUnavailable as e:
+            problems.append(str(e))
+            if model != models[-1]:
+                print(f"  Switching to fallback model {models[models.index(model) + 1]}...")
+    sys.exit("All models failed. Try again in a few minutes.\n  " + "\n  ".join(problems))
 
 
 # --------------------------------------------------------------------------- #
@@ -320,6 +346,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, help="Output .xlsx (default: <pdf name>_extraction.xlsx)")
     ap.add_argument("--fields", type=Path, default=HERE / "fields.json", help="Field definitions JSON")
     ap.add_argument("--model", default=os.getenv("GEMINI_MODEL", DEFAULT_MODEL))
+    ap.add_argument("--fallback-models", default=os.getenv("GEMINI_FALLBACK_MODELS", DEFAULT_FALLBACKS),
+                    help="Comma-separated models to try if the main one is overloaded ('' to disable)")
     ap.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help="Max characters of agreement text per request")
     ap.add_argument("--mock-response", type=Path, help="Use a saved JSON response instead of calling the API (testing)")
     ap.add_argument("--list-models", action="store_true", help="List Gemini models available to your API key")
@@ -340,15 +368,19 @@ def main() -> None:
     print(f"{args.pdf.name}: {len(pages)} pages, {sum(map(len, pages)):,} characters, {len(chunks)} request(s)")
 
     started = time.time()
+    used_models: list[str] = []
     if args.mock_response:
         results = [json.loads(args.mock_response.read_text(encoding="utf-8"))]
     else:
         client = get_client()
+        models = [args.model] + [m.strip() for m in args.fallback_models.split(",") if m.strip() and m.strip() != args.model]
         results = []
         for n, (s, e) in enumerate(chunks, 1):
-            print(f"  [{n}/{len(chunks)}] pages {s + 1}-{e} -> {args.model}")
+            print(f"  [{n}/{len(chunks)}] pages {s + 1}-{e} -> {models[0]}")
             prompt = build_user_prompt(fields, pages_to_prompt_text(pages, s, e), (s, e), len(pages))
-            results.append(call_gemini(client, args.model, prompt))
+            res, used = call_gemini(client, models, prompt)
+            results.append(res)
+            used_models.append(used)
 
     items = order_items(validate(merge_results(results), pages), fields)
 
@@ -356,7 +388,7 @@ def main() -> None:
     meta = {
         "Source file": args.pdf.name,
         "Pages": len(pages),
-        "Model": "mock response" if args.mock_response else args.model,
+        "Model": "mock response" if args.mock_response else ", ".join(sorted(set(used_models))),
         "Requests": len(results),
         "Run at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "Duration (s)": round(time.time() - started, 1),

@@ -46,6 +46,7 @@ Options:
 |---|---|
 | `--out results.xlsx` | Output file name |
 | `--model gemini-3.6-flash` | Use a different model (default `gemini-3.8-flash`, or `GEMINI_MODEL` in `.env`) |
+| `--fallback-models a,b` | Models to switch to if the main one is overloaded (503), which is common on the free tier. Default: `gemini-3.6-flash,gemini-3.5-flash,gemini-2.5-flash` |
 | `--list-models` | Show the models your key can use |
 | `--fields my_fields.json` | Use your own field list |
 | `--max-chars 300000` | Smaller chunks, if you hit free-tier token-per-minute limits |
